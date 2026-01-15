@@ -205,8 +205,12 @@ int CudaRasterizer::Rasterizer::forward(
 	const bool prefiltered,
   float* kernel_times,
 	float* out_color,
+	float* depth,
 	int* radii,
-	bool debug)
+	bool debug,
+	bool filter_large_near,
+	float filter_radii_threshold,
+	float filter_depth_threshold)
 {
   // Timers for functions
   cudaEvent_t overallStart, overallStop;
@@ -268,7 +272,10 @@ int CudaRasterizer::Rasterizer::forward(
 		geomState.conic_opacity,
 		tile_grid,
 		geomState.tiles_touched,
-		prefiltered
+		prefiltered,
+		filter_large_near,
+		filter_radii_threshold,
+		filter_depth_threshold
 	), debug)
 
 	// Compute prefix sum over full list of touched tile counts by Gaussians
@@ -318,7 +325,6 @@ int CudaRasterizer::Rasterizer::forward(
 
 	// Let each tile blend its range of Gaussians independently in parallel
 	const float* feature_ptr = colors_precomp != nullptr ? colors_precomp : geomState.rgb;
-
 	CHECK_CUDA(FORWARD::render(
 		tile_grid, block,
 		imgState.ranges,
@@ -330,7 +336,9 @@ int CudaRasterizer::Rasterizer::forward(
 		imgState.accum_alpha,
 		imgState.n_contrib,
 		background,
-		out_color), debug)
+		out_color,
+		geomState.depths,
+		depth), debug);
 
   // End Overall timer
   cudaEventRecord(overallStop, 0);

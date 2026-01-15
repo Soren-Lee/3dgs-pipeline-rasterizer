@@ -79,29 +79,32 @@ class _RasterizeGaussians(torch.autograd.Function):
             raster_settings.sh_degree,
             raster_settings.campos,
             raster_settings.prefiltered,
-            raster_settings.debug
+            raster_settings.debug,
+            raster_settings.filter_large_near,
+            raster_settings.filter_radii_threshold,
+            raster_settings.filter_depth_threshold
         )
 
         # Invoke C++/CUDA rasterizer
         if raster_settings.debug:
             cpu_args = cpu_deep_copy_tuple(args) # Copy them before they can be corrupted
             try:
-                num_rendered, color, radii, kernel_times, geomBuffer, binningBuffer, imgBuffer = _C.rasterize_gaussians(*args)
+                num_rendered, color, radii, kernel_times, geomBuffer, binningBuffer, imgBuffer, invdepths = _C.rasterize_gaussians(*args)
             except Exception as ex:
                 torch.save(cpu_args, "snapshot_fw.dump")
                 print("\nAn error occured in forward. Please forward snapshot_fw.dump for debugging.")
                 raise ex
         else:
-            num_rendered, color, radii, kernel_times, geomBuffer, binningBuffer, imgBuffer = _C.rasterize_gaussians(*args)
+            num_rendered, color, radii, kernel_times, geomBuffer, binningBuffer, imgBuffer, invdepths = _C.rasterize_gaussians(*args)
 
         # Keep relevant tensors for backward
         ctx.raster_settings = raster_settings
         ctx.num_rendered = num_rendered
         ctx.save_for_backward(colors_precomp, means3D, scales, rotations, cov3Ds_precomp, radii, sh, geomBuffer, binningBuffer, imgBuffer)
-        return color, radii, kernel_times
+        return color, radii, kernel_times, invdepths
 
     @staticmethod
-    def backward(ctx, grad_out_color, _0, _1):
+    def backward(ctx, grad_out_color, _0, _1, _2):
 
         # Restore necessary values from context
         num_rendered = ctx.num_rendered
@@ -171,6 +174,9 @@ class GaussianRasterizationSettings(NamedTuple):
     campos : torch.Tensor
     prefiltered : bool
     debug : bool
+    filter_large_near : bool = False
+    filter_radii_threshold : float = 48.02
+    filter_depth_threshold : float = 4.1913
 
 class GaussianRasterizer(nn.Module):
     def __init__(self, raster_settings):

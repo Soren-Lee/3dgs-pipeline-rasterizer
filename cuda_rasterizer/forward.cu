@@ -177,7 +177,10 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	float4* conic_opacity,
 	const dim3 grid,
 	uint32_t* tiles_touched,
-	bool prefiltered)
+	bool prefiltered,
+	bool filter_large_near,
+	float filter_radii_threshold,
+	float filter_depth_threshold)
 {
 	auto idx = cg::this_grid().thread_rank();
 	if (idx >= P)
@@ -192,7 +195,7 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	float3 p_view;
 	if (!in_frustum(idx, orig_points, viewmatrix, projmatrix, prefiltered, p_view))
 		return;
-
+	
 	// Transform point by projecting
 	float3 p_orig = { orig_points[3 * idx], orig_points[3 * idx + 1], orig_points[3 * idx + 2] };
 	float4 p_hom = transformPoint4x4(p_orig, projmatrix);
@@ -230,6 +233,15 @@ __global__ void preprocessCUDA(int P, int D, int M,
        float lambda2 = mid - sqrt(max(0.1f, mid * mid - det));
        float my_radius = ceil(3.f * sqrt(max(lambda1, lambda2)));
 
+
+	// Filter out large radii + near depth Gaussians if enabled
+	if (filter_large_near && my_radius > filter_radii_threshold && p_view.z < filter_depth_threshold)
+	{
+		// radii[idx] = 0;  // Mark as filtered (will be excluded from rendering)
+		// tiles_touched[idx] = 0;
+		return; //
+	}
+
   // Updated: Compute extent in screen space by identifying exact
   // screen-space tile.overlap with Gaussian.
   // No longer need radius
@@ -255,11 +267,12 @@ __global__ void preprocessCUDA(int P, int D, int M,
 
 	// Store some useful helper data for the next steps.
 	depths[idx] = p_view.z;
-       radii[idx] = my_radius;
+    radii[idx] = my_radius;
 	points_xy_image[idx] = point_image;
 	// Inverse 2D covariance and opacity neatly pack into one float4
 	conic_opacity[idx] = con_o;
-  tiles_touched[idx] = tiles_count;
+  	tiles_touched[idx] = tiles_count;
+	
 }
 
 // Main rasterization method. Collaboratively works on one tile per
@@ -277,7 +290,9 @@ renderCUDA(
 	float* __restrict__ final_T,
 	uint32_t* __restrict__ n_contrib,
 	const float* __restrict__ bg_color,
-	float* __restrict__ out_color)
+	float* __restrict__ out_color,
+	const float* __restrict__ depths,
+	float* __restrict__ invdepth)
 {
 	// Identify current tile and associated min/max pixel range.
 	auto block = cg::this_thread_block();
@@ -308,6 +323,8 @@ renderCUDA(
 	uint32_t contributor = 0;
 	uint32_t last_contributor = 0;
 	float C[CHANNELS] = { 0 };
+
+	float expected_invdepth = 0.0f;
 
 	// Iterate over batches until all done or range is complete
 	for (int i = 0; i < rounds; i++, toDo -= BLOCK_SIZE)
@@ -361,6 +378,9 @@ renderCUDA(
 			for (int ch = 0; ch < CHANNELS; ch++)
 				C[ch] += features[collected_id[j] * CHANNELS + ch] * alpha * T;
 
+			if(invdepth)
+			expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T;
+
 			T = test_T;
 
 			// Keep track of last range entry to update this
@@ -377,6 +397,9 @@ renderCUDA(
 		n_contrib[pix_id] = last_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++)
 			out_color[ch * H * W + pix_id] = C[ch] + T * bg_color[ch];
+
+		if (invdepth)
+		invdepth[pix_id] = expected_invdepth;
 	}
 }
 
@@ -391,7 +414,9 @@ void FORWARD::render(
 	float* final_T,
 	uint32_t* n_contrib,
 	const float* bg_color,
-	float* out_color)
+	float* out_color,
+	float* depths,
+	float* depth)
 {
 	renderCUDA<NUM_CHANNELS> << <grid, block >> > (
 		ranges,
@@ -403,7 +428,9 @@ void FORWARD::render(
 		final_T,
 		n_contrib,
 		bg_color,
-		out_color);
+		out_color,
+		depths,
+		depth);
 }
 
 void FORWARD::preprocess(int P, int D, int M,
@@ -430,7 +457,10 @@ void FORWARD::preprocess(int P, int D, int M,
 	float4* conic_opacity,
 	const dim3 grid,
 	uint32_t* tiles_touched,
-	bool prefiltered)
+	bool prefiltered,
+	bool filter_large_near,
+	float filter_radii_threshold,
+	float filter_depth_threshold)
 {
 	preprocessCUDA<NUM_CHANNELS> << <(P + 255) / 256, 256 >> > (
 		P, D, M,
@@ -457,6 +487,9 @@ void FORWARD::preprocess(int P, int D, int M,
 		conic_opacity,
 		grid,
 		tiles_touched,
-		prefiltered
-		);
+		prefiltered,
+		filter_large_near,
+		filter_radii_threshold,
+		filter_depth_threshold
+	);
 }

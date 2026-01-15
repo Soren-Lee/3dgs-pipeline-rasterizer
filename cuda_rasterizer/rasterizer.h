@@ -50,8 +50,12 @@ namespace CudaRasterizer
 			const bool prefiltered,
       float* kernel_times,
 			float* out_color,
+			float* depth = nullptr,
 			int* radii = nullptr,
-			bool debug = false);
+			bool debug = false,
+			bool filter_large_near = false,
+			float filter_radii_threshold = 48.02f,
+			float filter_depth_threshold = 4.1913f);
 
 		static void backward(
 			const int P, int D, int M, int R,
